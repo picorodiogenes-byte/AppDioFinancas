@@ -125,10 +125,8 @@ function MainApp({ session }) {
         let valorParcelaNum = parseFloat(valorParcelaStr.replace(/[R$\s-]/g, '').replace(/\./g, '').replace(',', '.')) || 0;
 
         let totalParcelas = 1;
-        let parcelaAtual = 1;
         if (parcelaInfoStr.toLowerCase() !== 'única' && parcelaInfoStr.includes('/')) {
           const partesParcela = parcelaInfoStr.split('/');
-          parcelaAtual = parseInt(partesParcela[0], 10) || 1;
           totalParcelas = parseInt(partesParcela[1], 10) || 1;
         }
 
@@ -163,6 +161,7 @@ function MainApp({ session }) {
               valor: valorParcelaNum,
               tipo: tipoTransacao,
               modalidade: 'parcelada',
+              qtdParcelas: String(totalParcelas),
               parcelasInfo: `${p}/${totalParcelas}`,
               categoria: catSugerida,
               dataCompra: dataCompraStr,
@@ -261,9 +260,9 @@ function MainApp({ session }) {
     return 0;
   });
 
-  const receitas = transacoesDoMes.filter(t => t.tipo === 'entrada').reduce((acc, t) => acc + t.valor, 0);
-  const despesas = transacoesDoMes.filter(t => t.tipo === 'saida').reduce((acc, t) => acc + t.valor, 0);
-  const despesasPagas = transacoesDoMes.filter(t => t.tipo === 'saida' && t.pago).reduce((acc, t) => acc + t.valor, 0);
+  const receitas = transacoesDoMes.filter(t => t.tipo === 'entrada').reduce((acc, t) => acc + (Number(t.valor) || 0), 0);
+  const despesas = transacoesDoMes.filter(t => t.tipo === 'saida').reduce((acc, t) => acc + (Number(t.valor) || 0), 0);
+  const despesasPagas = transacoesDoMes.filter(t => t.tipo === 'saida' && t.pago).reduce((acc, t) => acc + (Number(t.valor) || 0), 0);
   const despesasPendentes = despesas - despesasPagas;
 
   const saldo = receitas - despesas;
@@ -278,7 +277,7 @@ function MainApp({ session }) {
     transacoesDoMes.forEach(t => {
       if (t.tipo === 'saida' && !t.pago) { 
         if (!mapaCategorias[t.categoria]) mapaCategorias[t.categoria] = 0;
-        mapaCategorias[t.categoria] += t.valor;
+        mapaCategorias[t.categoria] += (Number(t.valor) || 0);
       }
     });
     return Object.keys(mapaCategorias).map(cat => ({
@@ -298,8 +297,8 @@ function MainApp({ session }) {
       const partes = dataAlvo.split('/');
       if (partes.length === 3 && parseInt(partes[2], 10) === ano) {
         const mesIndex = parseInt(partes[1], 10) - 1;
-        if (t.tipo === 'entrada') dados[mesIndex].receitas += t.valor;
-        else if (t.tipo === 'saida') dados[mesIndex].despesas += t.valor;
+        if (t.tipo === 'entrada') dados[mesIndex].receitas += (Number(t.valor) || 0);
+        else if (t.tipo === 'saida') dados[mesIndex].despesas += (Number(t.valor) || 0);
       }
     });
     return dados;
@@ -310,8 +309,8 @@ function MainApp({ session }) {
   
   const abrirCalendario = (campo) => { 
     setCampoDataAtivo(campo); 
-    let dataReferencia = campo === 'meta_alvo' ? novaMetaDataAlvo : novaDataCompra;
-    const partes = dataReferencia.split('/');
+    let dataReferencia = campo === 'meta_alvo' ? novaMetaDataAlvo : (campo === 'vencimento' ? novaDataVencimento : novaDataCompra);
+    const partes = dataReferencia ? dataReferencia.split('/') : [];
     if (partes.length === 3) { setCalMes(parseInt(partes[1], 10)); setCalAno(parseInt(partes[2], 10)); }
     setCalendarioVisivel(true); 
   };
@@ -345,8 +344,16 @@ function MainApp({ session }) {
   const fecharModal = () => { setModalVisivel(false); setIdEditando(null); setNovaDescricao(''); setNovoValor(''); setNovaModalidade('a_vista'); setQtdParcelas('2'); setNovoTipo('saida'); setNovaCategoriaForm('Cartão de Crédito'); setCalendarioVisivel(false); };
 
   const abrirEdicao = (item) => {
-    setIdEditando(item.id); setNovoTipo(item.tipo); setNovaModalidade(item.modalidade || 'a_vista'); setNovaDescricao(item.descricao);
-    setNovaCategoriaForm(item.categoria); setNovoValor(item.valor.toString()); setNovaDataCompra(item.dataCompra); setNovaDataVencimento(item.dataVencimento);
+    setIdEditando(item.id);
+    setNovoTipo(item.tipo);
+    setNovaModalidade(item.modalidade || 'a_vista');
+    setNovaDescricao(item.descricao);
+    setNovaCategoriaForm(item.categoria);
+    setNovoValor(item.valor.toString());
+    setNovaDataCompra(item.dataCompra);
+    setNovaDataVencimento(item.dataVencimento);
+    const totalParcelasSalvo = item.qtdParcelas || (item.parcelasInfo ? item.parcelasInfo.split('/')[1] : '2');
+    setQtdParcelas(String(totalParcelasSalvo));
     setModalVisivel(true);
   };
 
@@ -366,18 +373,95 @@ function MainApp({ session }) {
     let transacoesAtualizadas = [];
 
     if (idEditando) {
-      transacoesAtualizadas = transacoes.map(t => t.id === idEditando ? { ...t, descricao: novaDescricao, valor: valorTotal, tipo: novoTipo, categoria: novaCategoriaForm, modalidade: novaModalidade, dataCompra: dataBaseCompra, dataVencimento: vencimentoBase } : t );
+      const itemAntigo = transacoes.find(t => t.id === idEditando);
+      const mudouParaParcelada = novoTipo === 'saida' && novaModalidade === 'parcelada' && itemAntigo?.modalidade !== 'parcelada';
+
+      if (mudouParaParcelada) {
+        const nParcelas = Math.max(parseInt(qtdParcelas, 10) || 2, 2);
+        const valorParcela = parseFloat((valorTotal / nParcelas).toFixed(2));
+        let novas = [];
+        for (let i = 0; i < nParcelas; i++) {
+          novas.push({
+            id: `${Date.now()}_${i}`,
+            descricao: `${novaDescricao} [${i + 1}/${nParcelas}]`,
+            valor: valorParcela,
+            tipo: 'saida',
+            modalidade: 'parcelada',
+            qtdParcelas: String(nParcelas),
+            parcelasInfo: `${i + 1}/${nParcelas}`,
+            categoria: novaCategoriaForm,
+            dataCompra: dataBaseCompra,
+            dataVencimento: somarMesesData(vencimentoBase, i),
+            fixado: itemAntigo?.fixado || false,
+            pago: i === 0 ? (itemAntigo?.pago || false) : false
+          });
+        }
+        transacoesAtualizadas = [...novas, ...transacoes.filter(t => t.id !== idEditando)];
+      } else {
+        transacoesAtualizadas = transacoes.map(t => t.id === idEditando ? {
+          ...t,
+          descricao: novaDescricao,
+          valor: valorTotal,
+          tipo: novoTipo,
+          categoria: novaCategoriaForm,
+          modalidade: novaModalidade,
+          qtdParcelas: novaModalidade === 'parcelada' ? qtdParcelas : undefined,
+          dataCompra: dataBaseCompra,
+          dataVencimento: vencimentoBase
+        } : t);
+      }
     } else {
       if (novoTipo === 'saida' && novaModalidade === 'parcelada') {
-        const nParcelas = Math.max(parseInt(qtdParcelas, 10) || 2, 2); const valorParcela = parseFloat((valorTotal / nParcelas).toFixed(2)); let novas = [];
-        for (let i = 0; i < nParcelas; i++) { novas.push({ id: `${Date.now()}_${i}`, descricao: `${novaDescricao} [${i + 1}/${nParcelas}]`, valor: valorParcela, tipo: 'saida', modalidade: 'parcelada', parcelasInfo: `${i + 1}/${nParcelas}`, categoria: novaCategoriaForm, dataCompra: dataBaseCompra, dataVencimento: somarMesesData(vencimentoBase, i), fixado: false, pago: false }); }
+        const nParcelas = Math.max(parseInt(qtdParcelas, 10) || 2, 2);
+        const valorParcela = parseFloat((valorTotal / nParcelas).toFixed(2));
+        let novas = [];
+        for (let i = 0; i < nParcelas; i++) {
+          novas.push({
+            id: `${Date.now()}_${i}`,
+            descricao: `${novaDescricao} [${i + 1}/${nParcelas}]`,
+            valor: valorParcela,
+            tipo: 'saida',
+            modalidade: 'parcelada',
+            qtdParcelas: String(nParcelas),
+            parcelasInfo: `${i + 1}/${nParcelas}`,
+            categoria: novaCategoriaForm,
+            dataCompra: dataBaseCompra,
+            dataVencimento: somarMesesData(vencimentoBase, i),
+            fixado: false,
+            pago: false
+          });
+        }
         transacoesAtualizadas = [...novas, ...transacoes];
       } else if (novoTipo === 'saida' && novaModalidade === 'fixa') {
         let recorrentes = [];
-        for (let i = 0; i < 12; i++) { recorrentes.push({ id: `${Date.now()}_fixa_${i}`, descricao: `${novaDescricao} (Fixa)`, valor: valorTotal, tipo: 'saida', modalidade: 'fixa', categoria: novaCategoriaForm, dataCompra: dataBaseCompra, dataVencimento: somarMesesData(vencimentoBase, i), fixado: false, pago: false }); }
+        for (let i = 0; i < 12; i++) {
+          recorrentes.push({
+            id: `${Date.now()}_fixa_${i}`,
+            descricao: `${novaDescricao} (Fixa)`,
+            valor: valorTotal,
+            tipo: 'saida',
+            modalidade: 'fixa',
+            categoria: novaCategoriaForm,
+            dataCompra: dataBaseCompra,
+            dataVencimento: somarMesesData(vencimentoBase, i),
+            fixado: false,
+            pago: false
+          });
+        }
         transacoesAtualizadas = [...recorrentes, ...transacoes];
       } else {
-        const nova = { id: Date.now().toString(), descricao: novaDescricao, valor: valorTotal, tipo: novoTipo, modalidade: novoTipo === 'entrada' ? 'a_vista' : novaModalidade, categoria: novaCategoriaForm, dataCompra: dataBaseCompra, dataVencimento: vencimentoBase, fixado: false, pago: false };
+        const nova = {
+          id: Date.now().toString(),
+          descricao: novaDescricao,
+          valor: valorTotal,
+          tipo: novoTipo,
+          modalidade: novoTipo === 'entrada' ? 'a_vista' : novaModalidade,
+          categoria: novaCategoriaForm,
+          dataCompra: dataBaseCompra,
+          dataVencimento: vencimentoBase,
+          fixado: false,
+          pago: false
+        };
         transacoesAtualizadas = [nova, ...transacoes];
       }
     }
@@ -411,11 +495,10 @@ function MainApp({ session }) {
   };
 
   const alternarFixar = (id) => { atualizarTransacoes(transacoes.map(t => t.id === id ? { ...t, fixado: !t.fixado } : t)); };
-  
   const alternarPago = (id) => { atualizarTransacoes(transacoes.map(t => t.id === id ? { ...t, pago: !t.pago } : t)); };
 
   const mostrarDetalhes = (item) => {
-    let msg = `Descrição: ${item.descricao}\nCategoria: ${item.categoria}\nData Compra: ${item.dataCompra}\nVencimento: ${item.dataVencimento}\nValor: R$ ${item.valor.toFixed(2)}\nStatus: ${item.pago ? 'Paga ✅' : 'Pendente ⏳'}`;
+    let msg = `Descrição: ${item.descricao}\nCategoria: ${item.categoria}\nData Compra: ${item.dataCompra}\nVencimento: ${item.dataVencimento}\nValor: R$ ${Number(item.valor || 0).toFixed(2)}\nStatus: ${item.pago ? 'Paga ✅' : 'Pendente ⏳'}`;
     if (item.modalidade) { const rotulos = { a_vista: 'À Vista', parcelada: 'Parcelada', fixa: 'Fixa / Recorrente' }; msg += `\nTipo: ${rotulos[item.modalidade] || item.modalidade}`; }
     Platform.OS === 'web' ? window.alert(msg) : Alert.alert("Detalhes", msg, [{ text: "Fechar", style: "default" }]);
   };
@@ -547,7 +630,7 @@ function MainApp({ session }) {
       Platform.OS === 'web' ? window.alert('Perfil atualizado na nuvem!') : Alert.alert('Sucesso', 'Perfil atualizado na nuvem!'); 
       setModalEditarPerfilVisivel(false);
     } catch (e) { console.log('Erro ao salvar perfil', e); }
-  }
+  };
 
   const getTopBarTitle = () => {
     if (abaAtual === 'dashboard') return 'Dashboard';
@@ -594,7 +677,7 @@ function MainApp({ session }) {
         mapaGrupos[nomeGrupo] = { nome: nomeGrupo, cor: corGrupo, transacoes: [], totalEntrada: 0, totalSaida: 0, isPago: t.pago }; 
       }
       mapaGrupos[nomeGrupo].transacoes.push(t);
-      if (t.tipo === 'entrada') mapaGrupos[nomeGrupo].totalEntrada += t.valor; else mapaGrupos[nomeGrupo].totalSaida += t.valor;
+      if (t.tipo === 'entrada') mapaGrupos[nomeGrupo].totalEntrada += (Number(t.valor) || 0); else mapaGrupos[nomeGrupo].totalSaida += (Number(t.valor) || 0);
     });
 
     const gruposArray = Object.values(mapaGrupos).sort((a,b) => {
@@ -617,7 +700,7 @@ function MainApp({ session }) {
           </View>
           <View style={{ alignItems: 'flex-end', flexDirection: 'row' }}>
             <Text style={[styles.listCardValue, item.tipo === 'entrada' ? styles.verde : styles.vermelho, { marginRight: 12 }, item.pago && { color: '#94A3B8' }]}>
-              {item.tipo === 'entrada' ? '+ ' : '- '}R$ {item.valor.toFixed(2)}
+              {item.tipo === 'entrada' ? '+ ' : '- '}R$ {Number(item.valor || 0).toFixed(2)}
             </Text>
             {Platform.OS === 'web' && (
               <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -1000,7 +1083,6 @@ function MainApp({ session }) {
           </KeyboardAvoidingView>
         </Modal>
 
-        {/* MODAL ISOLADO DO CALENDÁRIO COM DIAS DA SEMANA */}
         <Modal visible={calendarioVisivel} transparent={true} animationType="fade" onRequestClose={() => setCalendarioVisivel(false)}>
           <View style={styles.calendarioOverlay}>
             <View style={styles.calendarioBox}>
@@ -1020,7 +1102,6 @@ function MainApp({ session }) {
           <View style={styles.drawerOverlay}>
             <View style={styles.drawerContent}>
               <View style={styles.drawerHeader}>
-                {/* NOVA LOGO NATIVA NO MENU LATERAL */}
                 <View style={styles.drawerLogoBox}>
                   <Feather name="pie-chart" size={34} color="#FFF" />
                 </View>
@@ -1066,6 +1147,34 @@ function MainApp({ session }) {
           </KeyboardAvoidingView>
         </Modal>
 
+        <Modal animationType="slide" transparent={true} visible={modalEditarPerfilVisivel} onRequestClose={() => setModalEditarPerfilVisivel(false)}>
+          <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalFundo}>
+            <View style={styles.modalConteudo}>
+              <View style={styles.modalCabecalho}><Text style={styles.modalTitulo}>Editar Perfil</Text><TouchableOpacity onPress={() => setModalEditarPerfilVisivel(false)}><Text style={styles.modalFechar}>X</Text></TouchableOpacity></View>
+              <Text style={styles.label}>Nome ou Apelido</Text><TextInput style={styles.input} placeholder="Seu nome" value={perfilNome} onChangeText={setPerfilNome} />
+              <Text style={styles.label}>E-mail</Text><TextInput style={styles.input} placeholder="Seu e-mail" keyboardType="email-address" autoCapitalize="none" value={perfilEmail} onChangeText={setPerfilEmail} />
+              <TouchableOpacity style={styles.botaoSalvar} onPress={salvarEdicaoPerfil}><Text style={styles.textoBotaoSalvar}>Salvar Alterações</Text></TouchableOpacity>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+
+        <Modal animationType="slide" transparent={true} visible={modalSegurancaVisivel} onRequestClose={() => setModalSegurancaVisivel(false)}>
+          <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalFundo}>
+            <View style={styles.modalConteudo}>
+              <View style={styles.modalCabecalho}><Text style={styles.modalTitulo}>Segurança</Text><TouchableOpacity onPress={() => setModalSegurancaVisivel(false)}><Text style={styles.modalFechar}>X</Text></TouchableOpacity></View>
+              <View style={styles.biometriaRow}>
+                <View style={{flexDirection: 'row', alignItems: 'center'}}><Feather name="smartphone" size={24} color="#1E293B" style={{marginRight: 10}} /><Text style={styles.labelBiometria}>Biometria / Face ID</Text></View>
+                <Switch trackColor={{ false: "#CBD5E1", true: "#10B981" }} thumbColor="#FFFFFF" ios_backgroundColor="#CBD5E1" onValueChange={() => setBiometriaAtiva(!biometriaAtiva)} value={biometriaAtiva} />
+              </View>
+              <Text style={styles.dicaBiometria}>Use sua digital ou rosto para entrar no app sem precisar digitar a senha toda vez.</Text>
+              <Text style={[styles.sectionTitle, {marginTop: 20}]}>Trocar Senha</Text>
+              <Text style={styles.labelPequeno}>Senha Atual</Text><TextInput style={[styles.input, {marginBottom: 10}]} placeholder="••••••••" secureTextEntry={true} />
+              <Text style={styles.labelPequeno}>Nova Senha</Text><TextInput style={[styles.input, {marginBottom: 10}]} placeholder="••••••••" secureTextEntry={true} />
+              <TouchableOpacity style={styles.botaoSalvar} onPress={() => { Platform.OS === 'web' ? window.alert('Senha atualizada com segurança!') : Alert.alert('Segurança', 'Senha atualizada com segurança!'); setModalSegurancaVisivel(false); }}><Text style={styles.textoBotaoSalvar}>Atualizar Senha</Text></TouchableOpacity>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+
       </SafeAreaView>
     </GestureHandlerRootView>
   );
@@ -1078,12 +1187,10 @@ const styles = StyleSheet.create({
   topBarTitle: { fontSize: 18, fontWeight: 'bold', color: '#1E293B' },
   topBarIcon: { padding: 5 },
   notificationBadge: { position: 'absolute', top: -2, right: -2, width: 12, height: 12, borderRadius: 6, backgroundColor: '#EF4444', borderWidth: 2, borderColor: '#FFFFFF' },
-  
   statusPagamentoContainer: { flexDirection: 'row', paddingHorizontal: 20, gap: 12, marginBottom: 25 },
   pagamentoCard: { flex: 1, backgroundColor: '#FFFFFF', padding: 15, borderRadius: 12, borderLeftWidth: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.05, shadowRadius: 2, elevation: 1 },
   pagamentoLabel: { fontSize: 12, color: '#64748B', fontWeight: '600', marginBottom: 4 },
   pagamentoValor: { fontSize: 16, fontWeight: 'bold' },
-
   metaTagsRow: { flexDirection: 'row', marginBottom: 12, flexWrap: 'wrap' },
   metaTag: { backgroundColor: '#F1F5F9', color: '#64748B', fontSize: 11, fontWeight: 'bold', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, marginRight: 6, marginBottom: 4 },
   metaTagCalendario: { backgroundColor: '#FEF2F2', color: '#EF4444', fontSize: 11, fontWeight: 'bold', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, marginRight: 6, marginBottom: 4 },
@@ -1100,7 +1207,7 @@ const styles = StyleSheet.create({
   grupoConteudo: { backgroundColor: '#FAFAFA', borderTopWidth: 1, borderTopColor: '#F1F5F9', padding: 10 },
   cardContainerGrouped: { marginBottom: 8 },
   listCardGrouped: { backgroundColor: '#FFFFFF', padding: 15, borderRadius: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.03, shadowRadius: 2, elevation: 1 },
-  calendarioOverlay: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.75)', justifyContent: 'center', alignItems: 'center' },
+  calendarioOverlay: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.75)', justifyContent: 'center', alignItems: 'center', zIndex: 9999, elevation: 9999 },
   metasHeader: { backgroundColor: '#FFFFFF', padding: 20, borderRadius: 16, marginHorizontal: 20, marginTop: 20, alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 4, elevation: 2 },
   metasHeaderLabel: { fontSize: 14, color: '#64748B', fontWeight: '600' },
   metasHeaderValor: { fontSize: 32, fontWeight: 'bold', color: '#10B981', marginVertical: 5 },
@@ -1300,8 +1407,6 @@ export default function App() {
   if (!session) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', padding: 20, backgroundColor: '#f8fafc' }}>
-        
-        {/* === LOGO NATIVA NO LOGIN === */}
         <View style={{ alignItems: 'center', marginBottom: 30, marginTop: 20 }}>
           <View style={{ width: 80, height: 80, borderRadius: 24, backgroundColor: '#3B82F6', justifyContent: 'center', alignItems: 'center', marginBottom: 15, shadowColor: '#3B82F6', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 5, elevation: 5 }}>
             <Feather name="pie-chart" size={40} color="#FFF" />
